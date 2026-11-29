@@ -72,7 +72,9 @@ nixlUcxEngine::create(const nixlBackendInitParams &init_params) {
 nixlUcxEngine::nixlUcxEngine(const nixlBackendInitParams &init_params, size_t num_dedicated_workers)
     : nixlBackendEngine(&init_params),
       sharedWorkerIndex_(1),
-      sglEnabled_(sglEnabledFromConfig()) {
+      sglEnabled_(sglEnabledFromConfig()),
+      dmabufMemory_(
+          nixl::getBackendParamDefaulted(init_params.customParams, "dmabuf_memory", false)) {
     std::vector<std::string> devs; /* Empty vector */
     nixl_b_params_t *custom_params = init_params.customParams;
 
@@ -96,8 +98,15 @@ nixlUcxEngine::nixlUcxEngine(const nixlBackendInitParams &init_params, size_t nu
         err_handling_mode = ucx_err_mode_from_string(*opt);
     }
 
-    const auto engine_config =
+    auto engine_config =
         nixl::getBackendParamDefaulted(custom_params, "engine_config", std::string());
+    if (dmabufMemory_) {
+        // The CPU cannot read or write memory that is backed by a dma-buf, so
+        // only the network card may move the data: RDMA transports only, and
+        // zero-copy for every size. RC reads of up to TX_INLINE_RESP bytes are
+        // never zero-copy. Settings in "engine_config" still win.
+        engine_config = "TLS=rc,ZCOPY_THRESH=0,RC_TX_INLINE_RESP=0," + engine_config;
+    }
 
     uc = std::make_unique<nixlUcxContext>(devs,
                                           init_params.enableProgTh,
