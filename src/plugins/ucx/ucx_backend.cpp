@@ -210,6 +210,20 @@ nixl_status_t nixlUcxEngine::registerMem (const nixlBlobDesc &mem,
 {
     auto priv = std::make_unique<nixlUcxPrivateMetadata>();
 
+    try {
+        if (const auto note = nixl::ucx::parseDmabufNote(mem.metaInfo)) {
+            if (!dmabufMemory_) {
+                throw std::invalid_argument(
+                    "the UCX backend was not created with dmabuf_memory=true");
+            }
+            priv->dmabufBase = nixl::ucx::dmabufSet(mem.addr, mem.len, *note);
+        }
+    }
+    catch (const std::invalid_argument &e) {
+        NIXL_ERROR << "Cannot register memory with note \"" << mem.metaInfo << "\": " << e.what();
+        return NIXL_ERR_INVALID_PARAM;
+    }
+
     // TODO: Add nixl_mem check?
     const int ret = uc->memReg((void*) mem.addr, mem.len, priv->mem, nixl_mem);
     if (ret) {
