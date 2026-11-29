@@ -27,6 +27,7 @@
 #include <optional>
 
 #include "backend/backend_engine.h"
+#include "dmabuf.h"
 
 #include "mem_list.h"
 #include "rkey.h"
@@ -51,9 +52,16 @@ class nixlUcxPrivateMetadata : public nixlBackendMD {
     private:
         nixlUcxMem mem;
         nixl_blob_t rkeyStr;
+        void *dmabufBase = nullptr; // set if a dma-buf backs the memory
 
     public:
         nixlUcxPrivateMetadata() : nixlBackendMD(true) {
+        }
+
+        ~nixlUcxPrivateMetadata() {
+            if (dmabufBase) {
+                nixl::ucx::releaseDmabufRange(dmabufBase);
+            }
         }
 
         [[nodiscard]] const std::string& get() const noexcept {

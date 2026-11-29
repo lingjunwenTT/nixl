@@ -211,6 +211,21 @@ nixl_status_t nixlUcxEngine::registerMem (const nixlBlobDesc &mem,
 {
     auto priv = std::make_unique<nixlUcxPrivateMetadata>();
 
+    // Publish the backing buffer before memReg asks UCX to register this slice.
+    try {
+        if (const auto location = nixl::ucx::parseDmabufFdAndOffset(mem.metaInfo)) {
+            if (!dmabufMemoryEnabled_) {
+                throw std::invalid_argument(
+                    "the UCX backend was not created with dmabuf_memory=true");
+            }
+            priv->dmabufBase = nixl::ucx::setDmabufRange(mem.addr, mem.len, *location);
+        }
+    }
+    catch (const std::invalid_argument &e) {
+        NIXL_ERROR << "Cannot register memory with descriptor metaInfo \"" << mem.metaInfo << "\": " << e.what();
+        return NIXL_ERR_INVALID_PARAM;
+    }
+
     // TODO: Add nixl_mem check?
     const int ret = uc->memReg((void*) mem.addr, mem.len, priv->mem, nixl_mem);
     if (ret) {

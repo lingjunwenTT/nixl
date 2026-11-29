@@ -514,6 +514,13 @@ if ucx_dep.found()
     endif
 endif
 
+# UCX with contrib/tt/ucx-patches, which lets a dma-buf back registered memory
+if ucx_dep.found() and cpp.has_function('ucs_tt_dmabuf_set',
+        prefix: '#include <ucs/memory/memtype_cache.h>',
+        dependencies: ucx_dep)
+    add_project_arguments('-DHAVE_UCS_TT_DMABUF', language: 'cpp')
+endif
+
 if get_option('disable_gds_backend')
     add_project_arguments('-DDISABLE_GDS_BACKEND', language: 'cpp')
 endif

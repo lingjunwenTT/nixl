@@ -19,6 +19,7 @@ dl_dep = dependency('dl', required: true)
 ucx_backend_includes = include_directories('.')
 
 ucx_backend_sources = ['config.cpp',
+                       'dmabuf.cpp',
                        'mem_list.cpp',
                        'rkey.cpp',
                        'ucx_backend.cpp',
