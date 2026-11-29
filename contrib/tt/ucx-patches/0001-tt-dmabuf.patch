@@ -1,0 +1,187 @@
+--- a/src/ucs/memory/memtype_cache.c
++++ b/src/ucs/memory/memtype_cache.c
+@@ -20,6 +20,10 @@
+ #include <ucs/sys/sys.h>
+ #include <ucs/sys/ptr_arith.h>
+ #include <ucm/api/ucm.h>
++#include <errno.h>
++#include <pthread.h>
++#include <stdint.h>
++#include <string.h>
+ 
+ 
+ static ucs_spinlock_t ucs_memtype_cache_global_instance_lock;
+@@ -454,3 +458,118 @@
+         ucs_memtype_cache_global_instance = NULL;
+     }
+ }
++
++
++/*
++ * Tenstorrent card memory: address ranges that are backed by a dma-buf.
++ * IB registers such a range with ibv_reg_dmabuf_mr instead of ibv_reg_mr.
++ */
++#define UCS_TT_DMABUF_MAX_RANGES 1024
++
++typedef struct {
++    uintptr_t base;
++    size_t    length;
++    int       fd;
++    unsigned  registrations;
++} ucs_tt_dmabuf_range_t;
++
++/* Active entries occupy [0, range_count), sorted by base, without overlaps.
++ * The mutex protects both the entries and the count. */
++static ucs_tt_dmabuf_range_t ranges[UCS_TT_DMABUF_MAX_RANGES];
++static size_t range_count;
++static pthread_mutex_t range_lock = PTHREAD_MUTEX_INITIALIZER;
++
++/* Index immediately after all entries whose base is <= address. */
++static size_t ucs_tt_dmabuf_upper_bound(uintptr_t address)
++{
++    size_t first = 0, last = range_count;
++
++    while (first < last) {
++        size_t middle = first + (last - first) / 2;
++        if (ranges[middle].base <= address) {
++            first = middle + 1;
++        } else {
++            last = middle;
++        }
++    }
++    return first;
++}
++
++static int ucs_tt_dmabuf_insert(uintptr_t base, size_t length, int fd)
++{
++    size_t index = ucs_tt_dmabuf_upper_bound(base);
++    ucs_tt_dmabuf_range_t *previous;
++
++    if (index > 0) {
++        previous = &ranges[index - 1];
++        if ((previous->base == base) && (previous->length == length) &&
++            (previous->fd == fd)) {
++            ++previous->registrations;
++            return 0;
++        }
++        if (base - previous->base < previous->length) {
++            return -EEXIST;
++        }
++    }
++
++    if ((index < range_count) && (ranges[index].base - base < length)) {
++        return -EEXIST;
++    }
++    if (range_count == UCS_TT_DMABUF_MAX_RANGES) {
++        return -ENOSPC;
++    }
++
++    memmove(&ranges[index + 1], &ranges[index],
++            (range_count - index) * sizeof(ranges[0]));
++    ranges[index] = (ucs_tt_dmabuf_range_t){base, length, fd, 1};
++    ++range_count;
++    return 0;
++}
++
++int ucs_tt_dmabuf_set(void *va, size_t length, int fd)
++{
++    int status;
++
++    pthread_mutex_lock(&range_lock);
++    status = ucs_tt_dmabuf_insert((uintptr_t)va, length, fd);
++    pthread_mutex_unlock(&range_lock);
++    return status;
++}
++
++void ucs_tt_dmabuf_unset(void *va)
++{
++    size_t next;
++    ucs_tt_dmabuf_range_t *entry;
++
++    pthread_mutex_lock(&range_lock);
++    next = ucs_tt_dmabuf_upper_bound((uintptr_t)va);
++    if (next > 0) {
++        entry = &ranges[next - 1];
++        if ((entry->base == (uintptr_t)va) && (--entry->registrations == 0)) {
++            memmove(entry, entry + 1, (range_count - next) * sizeof(*entry));
++            --range_count;
++        }
++    }
++    pthread_mutex_unlock(&range_lock);
++}
++
++int ucs_tt_dmabuf_get(void *address, size_t length, size_t *offset_p)
++{
++    size_t next, offset;
++    const ucs_tt_dmabuf_range_t *entry;
++    int fd = -1;
++
++    pthread_mutex_lock(&range_lock);
++    next = ucs_tt_dmabuf_upper_bound((uintptr_t)address);
++    if (next > 0) {
++        /* Only this entry can contain the requested bytes. */
++        entry  = &ranges[next - 1];
++        offset = (uintptr_t)address - entry->base;
++        if ((offset <= entry->length) && (length <= entry->length - offset)) {
++            *offset_p = offset;
++            fd        = entry->fd;
++        }
++    }
++    pthread_mutex_unlock(&range_lock);
++    return fd;
++}
+--- a/src/ucs/memory/memtype_cache.h
++++ b/src/ucs/memory/memtype_cache.h
+@@ -131,6 +131,30 @@
+     mem_info->mem_flags    = UCS_MEM_FLAG_REGISTRABLE;
+ }
+ 
++/**
++ * Tenstorrent card memory: tell UCX that [va, va + length) is backed by the
++ * dma-buf @a fd, with @a va at offset 0 of the dma-buf. Setting the same range
++ * again adds a reference. The caller keeps @a fd open until the last
++ * @ref ucs_tt_dmabuf_unset.
++ *
++ * @return 0 on success, -EEXIST if the range overlaps one that was set with
++ *         another address, length or dma-buf, -ENOSPC if the table is full.
++ */
++int ucs_tt_dmabuf_set(void *va, size_t length, int fd);
++
++
++/**
++ * Drop one reference to the range that was set at @a va.
++ */
++void ucs_tt_dmabuf_unset(void *va);
++
++
++/**
++ * @return The dma-buf fd that backs [address, address + length) and, in
++ *         @a offset_p, the offset of @a address inside it; -1 if none.
++ */
++int ucs_tt_dmabuf_get(void *address, size_t length, size_t *offset_p);
++
+ END_C_DECLS
+ 
+ #endif
+--- a/src/uct/ib/base/ib_md.c
++++ b/src/uct/ib/base/ib_md.c
+@@ -16,6 +16,7 @@
+ #include "ib_log.inl"
+ 
+ #include <ucs/arch/atomic.h>
++#include <ucs/memory/memtype_cache.h>
+ #include <ucs/profile/profile.h>
+ #include <ucs/sys/module.h>
+ #include <ucs/sys/ptr_arith.h>
+@@ -525,6 +526,11 @@
+                                     DMABUF_OFFSET, 0);
+     access_flags  = uct_ib_md_access_flags(md, access_flags);
+ 
++    if ((dm == NULL) && (dmabuf_fd == UCT_DMABUF_FD_INVALID)) {
++        /* Recover the fd and offset for a registered TT address range. */
++        dmabuf_fd = ucs_tt_dmabuf_get(address, length, &dmabuf_offset);
++    }
++
+     if (dm != NULL) {
+ #if HAVE_IBV_DM
+         title = "ibv_reg_dm_mr";
