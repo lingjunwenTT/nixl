@@ -216,6 +216,9 @@ nixl_status_t nixlUcxEngine::registerMem (const nixlBlobDesc &mem,
                 throw std::invalid_argument(
                     "the UCX backend was not created with dmabuf_memory=true");
             }
+            if (nixl_mem != VRAM_SEG) {
+                throw std::invalid_argument("memory backed by a dma-buf must be VRAM_SEG");
+            }
             priv->dmabufBase = nixl::ucx::dmabufSet(mem.addr, mem.len, *note);
         }
     }
@@ -225,7 +228,8 @@ nixl_status_t nixlUcxEngine::registerMem (const nixlBlobDesc &mem,
     }
 
     // TODO: Add nixl_mem check?
-    const int ret = uc->memReg((void*) mem.addr, mem.len, priv->mem, nixl_mem);
+    const int ret = uc->memReg(
+        (void*) mem.addr, mem.len, priv->mem, nixl_mem, priv->dmabufBase != nullptr);
     if (ret) {
         return NIXL_ERR_BACKEND;
     }

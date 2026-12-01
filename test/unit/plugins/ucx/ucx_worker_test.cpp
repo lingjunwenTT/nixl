@@ -96,7 +96,7 @@ main() {
         auto result = w[!i].connect((void *)addr.data());
         assert(result);
         ep[!i] = std::move(result);
-        assert(0 == c[i].memReg(buffer[i], buf_size, mem[i], nixl_mem_type));
+        assert(0 == c[i].memReg(buffer[i], buf_size, mem[i], nixl_mem_type, false));
         std::string rkey_tmp = c[i].packRkey(mem[i]);
         assert(!rkey_tmp.empty());
         rkey[!i] = std::make_unique<nixl::ucx::rkey>(*ep[!i], rkey_tmp.data());
