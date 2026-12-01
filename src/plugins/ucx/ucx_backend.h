@@ -27,6 +27,7 @@
 #include <optional>
 
 #include "backend/backend_engine.h"
+#include "dmabuf.h"
 
 #include "mem_list.h"
 #include "rkey.h"
@@ -51,9 +52,16 @@ class nixlUcxPrivateMetadata : public nixlBackendMD {
     private:
         nixlUcxMem mem;
         nixl_blob_t rkeyStr;
+        void *dmabufBase = nullptr; // set if a dma-buf backs the memory
 
     public:
         nixlUcxPrivateMetadata() : nixlBackendMD(true) {
+        }
+
+        ~nixlUcxPrivateMetadata() {
+            if (dmabufBase) {
+                nixl::ucx::dmabufUnset(dmabufBase);
+            }
         }
 
         [[nodiscard]] const std::string& get() const noexcept {
@@ -294,6 +302,7 @@ private:
     std::string workerAddr;
     mutable std::atomic<size_t> sharedWorkerIndex_;
     const bool sglEnabled_;
+    const bool dmabufMemory_;
 
     // Map of agent name to saved nixlUcxConnection info
     std::unordered_map<std::string, ucx_connection_ptr_t> remoteConnMap;
