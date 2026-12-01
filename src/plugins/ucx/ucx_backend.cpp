@@ -72,7 +72,9 @@ nixlUcxEngine::create(const nixlBackendInitParams &init_params) {
 nixlUcxEngine::nixlUcxEngine(const nixlBackendInitParams &init_params, size_t num_dedicated_workers)
     : nixlBackendEngine(&init_params),
       sharedWorkerIndex_(1),
-      sglEnabled_(sglEnabledFromConfig()) {
+      sglEnabled_(sglEnabledFromConfig()),
+      dmabufMemoryEnabled_(
+          nixl::getBackendParamDefaulted(init_params.customParams, "dmabuf_memory", false)) {
     std::vector<std::string> devs; /* Empty vector */
     nixl_b_params_t *custom_params = init_params.customParams;
 
@@ -96,8 +98,16 @@ nixlUcxEngine::nixlUcxEngine(const nixlBackendInitParams &init_params, size_t nu
         err_handling_mode = ucx_err_mode_from_string(*opt);
     }
 
-    const auto engine_config =
+    auto engine_config =
         nixl::getBackendParamDefaulted(custom_params, "engine_config", std::string());
+    if (dmabufMemoryEnabled_) {
+        // TT card memory requires RDMA even for small transfers.
+        // Append the caller's engine_config last so explicit overrides still win.
+        engine_config.insert(0,
+                             "TLS=rc,"             // Use the reliable-connected RDMA transport.
+                             "ZCOPY_THRESH=0,"     // Start zero-copy at zero bytes.
+                             "RC_TX_INLINE_RESP=0,"); // Disable inline responses for small reads.
+    }
 
     uc = std::make_unique<nixlUcxContext>(devs,
                                           init_params.enableProgTh,
@@ -200,6 +210,21 @@ nixl_status_t nixlUcxEngine::registerMem (const nixlBlobDesc &mem,
                                           nixlBackendMD* &out)
 {
     auto priv = std::make_unique<nixlUcxPrivateMetadata>();
+
+    // Publish the backing buffer before memReg asks UCX to register this slice.
+    try {
+        if (const auto location = nixl::ucx::parseDmabufFdAndOffset(mem.metaInfo)) {
+            if (!dmabufMemoryEnabled_) {
+                throw std::invalid_argument(
+                    "the UCX backend was not created with dmabuf_memory=true");
+            }
+            priv->dmabufBase = nixl::ucx::setDmabufRange(mem.addr, mem.len, *location);
+        }
+    }
+    catch (const std::invalid_argument &e) {
+        NIXL_ERROR << "Cannot register memory with descriptor metaInfo \"" << mem.metaInfo << "\": " << e.what();
+        return NIXL_ERR_INVALID_PARAM;
+    }
 
     // TODO: Add nixl_mem check?
     const int ret = uc->memReg((void*) mem.addr, mem.len, priv->mem, nixl_mem);
