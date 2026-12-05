@@ -186,7 +186,7 @@ public:
 
     /* Memory management */
     int
-    memReg(void *addr, size_t size, nixlUcxMem &mem, nixl_mem_t nixl_mem_type);
+    memReg(void *addr, size_t size, nixlUcxMem &mem, nixl_mem_t nixl_mem_type, bool dmabuf_backed);
     [[nodiscard]] std::string
     packRkey(nixlUcxMem &mem);
     void

@@ -72,7 +72,9 @@ nixlUcxEngine::create(const nixlBackendInitParams &init_params) {
 nixlUcxEngine::nixlUcxEngine(const nixlBackendInitParams &init_params, size_t num_dedicated_workers)
     : nixlBackendEngine(&init_params),
       sharedWorkerIndex_(1),
-      sglEnabled_(sglEnabledFromConfig()) {
+      sglEnabled_(sglEnabledFromConfig()),
+      dmabufMemory_(
+          nixl::getBackendParamDefaulted(init_params.customParams, "dmabuf_memory", false)) {
     std::vector<std::string> devs; /* Empty vector */
     nixl_b_params_t *custom_params = init_params.customParams;
 
@@ -96,8 +98,15 @@ nixlUcxEngine::nixlUcxEngine(const nixlBackendInitParams &init_params, size_t nu
         err_handling_mode = ucx_err_mode_from_string(*opt);
     }
 
-    const auto engine_config =
+    auto engine_config =
         nixl::getBackendParamDefaulted(custom_params, "engine_config", std::string());
+    if (dmabufMemory_) {
+        // The CPU cannot read or write memory that is backed by a dma-buf, so
+        // only the network card may move the data: RDMA transports only, and
+        // zero-copy for every size. RC reads of up to TX_INLINE_RESP bytes are
+        // never zero-copy. Settings in "engine_config" still win.
+        engine_config = "TLS=rc,ZCOPY_THRESH=0,RC_TX_INLINE_RESP=0," + engine_config;
+    }
 
     uc = std::make_unique<nixlUcxContext>(devs,
                                           init_params.enableProgTh,
@@ -201,8 +210,26 @@ nixl_status_t nixlUcxEngine::registerMem (const nixlBlobDesc &mem,
 {
     auto priv = std::make_unique<nixlUcxPrivateMetadata>();
 
+    try {
+        if (const auto note = nixl::ucx::parseDmabufNote(mem.metaInfo)) {
+            if (!dmabufMemory_) {
+                throw std::invalid_argument(
+                    "the UCX backend was not created with dmabuf_memory=true");
+            }
+            if (nixl_mem != VRAM_SEG) {
+                throw std::invalid_argument("memory backed by a dma-buf must be VRAM_SEG");
+            }
+            priv->dmabufBase = nixl::ucx::dmabufSet(mem.addr, mem.len, *note);
+        }
+    }
+    catch (const std::invalid_argument &e) {
+        NIXL_ERROR << "Cannot register memory with note \"" << mem.metaInfo << "\": " << e.what();
+        return NIXL_ERR_INVALID_PARAM;
+    }
+
     // TODO: Add nixl_mem check?
-    const int ret = uc->memReg((void*) mem.addr, mem.len, priv->mem, nixl_mem);
+    const int ret = uc->memReg(
+        (void*) mem.addr, mem.len, priv->mem, nixl_mem, priv->dmabufBase != nullptr);
     if (ret) {
         return NIXL_ERR_BACKEND;
     }

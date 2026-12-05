@@ -644,7 +644,8 @@ nixlUcxWorker::connect(void *addr) {
 
 
 int
-nixlUcxContext::memReg(void *addr, size_t size, nixlUcxMem &mem, nixl_mem_t nixl_mem_type) {
+nixlUcxContext::memReg(
+    void *addr, size_t size, nixlUcxMem &mem, nixl_mem_t nixl_mem_type, bool dmabuf_backed) {
     mem.base = addr;
     mem.size = size;
 
@@ -661,7 +662,8 @@ nixlUcxContext::memReg(void *addr, size_t size, nixlUcxMem &mem, nixl_mem_t nixl
         return -1;
     }
 
-    if (nixl_mem_type == nixl_mem_t::VRAM_SEG) {
+    // UCX sees the reserved address of dma-buf-backed card memory as host memory.
+    if (nixl_mem_type == nixl_mem_t::VRAM_SEG && !dmabuf_backed) {
         ucp_mem_attr_t attr;
         attr.field_mask = UCP_MEM_ATTR_FIELD_MEM_TYPE;
         status = ucp_mem_query(mem.memh, &attr);
